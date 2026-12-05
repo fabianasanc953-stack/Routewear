@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1115">
+<title>Routewear</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* Routewear: app SIG de roupa para o percurso.
+   Dados: percurso a pé (OSRM FOSSGIS), elevação (Open-Meteo / Copernicus DEM), superfície e POIs (OSM Overpass),
+   tempo e dia/noite (Open-Meteo), pesquisa de moradas (Nominatim), mapa base (CARTO). */
+:root{color-scheme:light dark;
+ --bg:light-dark(#f4f3ef,#0e1013);--card:light-dark(#ffffff,#181b20);--soft:light-dark(#ecebe6,#22262d);
+ --ink:light-dark(#0f1115,#f3f2ee);--mut:light-dark(#6b6a65,#9a9ca3);--line:light-dark(#e2e0d9,#2a2e36);
+ --acc:#3557ff;--acc2:light-dark(#e8ecff,#1d2550);--ok:#1f9d63;--mid:#e6a417;--hi:#e0482f;
+ --sh:0 10px 30px -12px rgba(15,17,21,.35)}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Manrope,system-ui,sans-serif}
+body{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+h1,h2,h3{margin:0;line-height:1.1;font-weight:800;letter-spacing:-.01em}
+button,input,select{font:inherit;color:inherit;font-size:16px}
+button{cursor:pointer;border:0;background:none}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.pri{background:var(--ink);color:var(--bg);border-radius:16px;min-height:54px;font-weight:700;width:100%;font-size:17px}
+.pri:disabled{opacity:.35}
+.hint{font-size:13px;color:var(--mut)}
+.page{max-width:720px;margin:0 auto}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+
+<!-- ============ PERCURSO ============ -->
+<style>
+.mapwrap{position:relative;height:56vh;min-height:340px;max-height:560px}
+#map{position:absolute;inset:0;background:var(--soft)}
+.basemap{filter:saturate(.35) brightness(1.04) contrast(.92)}
+@media (prefers-color-scheme:dark){.basemap{filter:invert(1) hue-rotate(180deg) saturate(.3) brightness(.9) contrast(.9)}}
+.leaflet-control-attribution{font-size:10px!important;background:rgba(255,255,255,.7)!important}
+.brand{position:absolute;z-index:500;top:calc(14px + env(safe-area-inset-top));left:16px;background:var(--ink);color:var(--bg);padding:9px 16px;border-radius:99px;font-weight:800;letter-spacing:.01em;box-shadow:var(--sh);display:flex;gap:8px;align-items:center}
+.brand i{width:10px;height:10px;border-radius:50%;background:var(--acc);display:block}
+.locate{position:absolute;z-index:500;right:16px;bottom:56px;width:48px;height:48px;border-radius:50%;background:var(--card);box-shadow:var(--sh);display:grid;place-items:center}
+.sheet{position:relative;z-index:600;margin:-36px 12px 0;background:var(--card);border-radius:24px;box-shadow:var(--sh);padding:18px 16px 16px}
+.trip{display:grid;grid-template-columns:20px minmax(0,1fr);gap:0 10px;align-items:center}
+.trip .dot{width:12px;height:12px;border-radius:50%;margin:auto;background:var(--acc)}
+.trip .sq{width:12px;height:12px;margin:auto;background:var(--ink);border-radius:2px}
+.trip .ln{width:2px;height:14px;background:var(--line);margin:auto}
+.fld{position:relative}
+.fld input{width:100%;min-height:48px;border:0;border-radius:14px;background:var(--soft);padding:0 14px}
+.res{position:absolute;left:0;right:0;top:calc(100% + 6px);background:var(--card);border-radius:16px;box-shadow:var(--sh);z-index:700;max-height:260px;overflow:auto}
+.res button{display:block;width:100%;text-align:left;padding:12px 14px;border-bottom:1px solid var(--line);font-size:15px}
+.res button b{display:block;font-weight:700}.res button span{font-size:13px;color:var(--mut)}
+.lbl{font-size:13px;font-weight:700;color:var(--mut);margin:16px 0 8px}
+.chips{display:flex;gap:8px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;min-height:40px;padding:0 14px;border-radius:99px;background:var(--soft);font-size:14px;font-weight:600;white-space:nowrap}
+.chip[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.go{margin-top:16px}
+.prog{margin:14px 4px 0;display:none}
+.prog.on{display:block}
+.prog .b{height:6px;border-radius:9px;background:var(--soft);overflow:hidden}
+.prog .b i{display:block;height:100%;width:0;background:var(--acc);border-radius:9px;transition:width .4s}
+.prog p{margin:8px 0 0;font-size:14px;color:var(--mut)}
+.err{margin:12px 4px 0;padding:12px 14px;border-radius:14px;background:#fde9e5;color:#8a2a17;font-size:14px}
+@media (prefers-color-scheme:dark){.err{background:#3a1d17;color:#ffb4a3}}
+</style>
+<section id="p-route" class="page">
+  <div class="mapwrap">
+    <div id="map" aria-label="Mapa"></div>
+    <div class="brand"><i></i>Routewear</div>
+    <button class="locate" id="gps" aria-label="Usar a minha localização"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></button>
+  </div>
+  <div class="sheet">
+    <h2 style="font-size:24px;margin-bottom:12px">Para onde vais?</h2>
+    <div class="trip">
+      <span class="dot"></span><div class="fld"><input id="q-o" placeholder="Partida (ou toca no alvo do mapa)" autocomplete="off"><div class="res" id="r-o" hidden></div></div>
+      <span class="ln"></span><span></span>
+      <span class="sq"></span><div class="fld"><input id="q-d" placeholder="Destino, ex.: IGOT" autocomplete="off"><div class="res" id="r-d" hidden></div></div>
+    </div>
+    <p class="hint" style="margin:8px 0 0">Também podes tocar no mapa: primeiro a partida, depois o destino.</p>
+    <div class="lbl">Motivo</div>
+    <div class="chips" id="mot"></div>
+    <button class="pri go" id="go" disabled>Escolher a minha roupa</button>
+  </div>
+  <div class="prog" id="prog"><div class="b"><i id="bar"></i></div><p id="st"></p></div>
+  <div id="err"></div>
+  <div id="out"></div>
+</section>
+
+<!-- ============ RESULTADOS ============ -->
+<style>
+.sec{margin:22px 16px 0}
+.sec>h2{font-size:22px;margin-bottom:12px}
+.ficha{background:var(--card);border-radius:24px;padding:16px;box-shadow:var(--sh)}
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.kpi{background:var(--soft);border-radius:16px;padding:10px 12px}
+.kpi b{display:block;font-size:20px;font-weight:800;white-space:nowrap}
+.kpi span{font-size:12px;color:var(--mut);font-weight:600}
+.prof{margin-top:14px}
+.prof svg{width:100%;height:90px;display:block}
+.prof .hint{display:flex;justify-content:space-between}
+.rows{margin-top:12px}
+.r{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.r .ic{width:36px;height:36px;border-radius:12px;background:var(--acc2);color:var(--acc);display:grid;place-items:center;flex:none}
+.r b{display:block;font-size:13px;color:var(--mut);font-weight:700}
+.r span{font-weight:600}
+.look{background:var(--card);border-radius:24px;padding:16px;box-shadow:var(--sh);margin-bottom:14px}
+.look .hd{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.look h3{font-size:19px}
+.tag{font-size:12px;font-weight:700;padding:5px 10px;border-radius:99px;background:var(--acc2);color:var(--acc);white-space:nowrap}
+.flat{display:flex;gap:10px;overflow-x:auto;margin:14px 0 10px;padding-bottom:4px;scrollbar-width:none}
+.flat::-webkit-scrollbar{display:none}
+.pc{flex:none;width:92px;text-align:center}
+.pc .art{width:92px;height:92px;border-radius:20px;background:var(--soft);display:grid;place-items:center}
+.pc .art svg{width:60px;height:60px}
+.pc p{margin:6px 0 0;font-size:12.5px;font-weight:600;line-height:1.25}
+.why{margin:0;padding:0;list-style:none}
+.why li{font-size:14px;color:var(--mut);padding-left:20px;position:relative;margin-top:4px}
+.why li::before{content:"";position:absolute;left:4px;top:8px;width:7px;height:7px;border-radius:50%;background:var(--acc)}
+.tips{background:var(--acc2);border-radius:20px;padding:14px 16px;font-size:15px}
+.tips div+div{margin-top:6px}
+</style>
+
+<!-- ============ ROUPEIRO ============ -->
+<style>
+.top{padding:calc(22px + env(safe-area-inset-top)) 16px 0;display:flex;justify-content:space-between;align-items:end;gap:10px}
+.top h1{font-size:34px}
+.wfil{margin:14px 16px 0}
+.wgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin:14px 16px 0}
+.wc{background:var(--card);border-radius:22px;padding:10px;text-align:left;box-shadow:0 1px 0 var(--line)}
+.wc .art{aspect-ratio:1;border-radius:16px;display:grid;place-items:center;background:var(--soft);position:relative}
+.wc .art svg{width:58%;height:58%}
+.wc .imp{position:absolute;top:8px;right:8px;width:26px;height:26px;border-radius:50%;background:var(--card);display:grid;place-items:center;color:var(--acc)}
+.wc b{display:block;margin:10px 4px 0;font-size:15px;line-height:1.25}
+.wc span{display:block;margin:2px 4px 4px;font-size:12.5px;color:var(--mut)}
+.note{margin:12px 16px 0;padding:12px 14px;border-radius:16px;background:var(--acc2);font-size:14px}
+.empty{text-align:center;padding:40px 20px;color:var(--mut)}
+.fab{position:fixed;z-index:900;right:18px;bottom:calc(96px + env(safe-area-inset-bottom));width:60px;height:60px;border-radius:20px;background:var(--acc);color:#fff;box-shadow:var(--sh);display:grid;place-items:center}
+</style>
+<section id="p-ward" class="page" hidden>
+  <div class="top"><h1>Roupeiro</h1><span class="hint" id="cnt"></span></div>
+  <div class="chips wfil" id="wf"></div>
+  <div id="sample"></div>
+  <div class="wgrid" id="list"></div>
+  <p class="hint" style="margin:18px 16px">Guardado neste telemóvel, neste navegador.</p>
+  <button class="fab" id="add" aria-label="Adicionar peça"><svg width="26" height="26" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
+</section>
+
+<!-- ============ NAVEGAÇÃO ============ -->
+<style>
+nav.tab{position:fixed;z-index:950;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;justify-content:center;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
+nav.tab button{flex:1;max-width:220px;min-height:56px;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:12.5px;font-weight:700;color:var(--mut)}
+nav.tab button[aria-selected=true]{color:var(--ink);background:var(--soft)}
+</style>
+<nav class="tab" role="tablist">
+  <button role="tab" id="t-route" aria-selected="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 19a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM18 9a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM6 15V9a4 4 0 0 1 4-4h2M18 9v6a4 4 0 0 1-4 4h-2"/></svg>Percurso</button>
+  <button role="tab" id="t-ward" aria-selected="false"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 6a2 2 0 1 1 2-2M12 6v2L3 15a1.5 1.5 0 0 0 1 3h16a1.5 1.5 0 0 0 1-3l-9-7"/></svg>Roupeiro</button>
+</nav>
+
+<!-- ============ FOLHA: PEÇA ============ -->
+<style>
+dialog{border:0;padding:0;margin:auto auto 0;width:100%;max-width:560px;max-height:92vh;border-radius:28px 28px 0 0;background:var(--card);color:var(--ink)}
+dialog::backdrop{background:rgba(10,12,16,.55)}
+@media(min-width:620px){dialog{margin:auto;border-radius:28px}}
+.dl{padding:20px 18px calc(18px + env(safe-area-inset-bottom));overflow:auto;max-height:92vh}
+.dl .prev{width:110px;height:110px;margin:0 auto 6px;border-radius:26px;background:var(--soft);display:grid;place-items:center}
+.dl .prev svg{width:70px;height:70px}
+.dl input[type=text]{width:100%;min-height:50px;border:0;border-radius:14px;background:var(--soft);padding:0 14px}
+.types{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.types button{border-radius:16px;background:var(--soft);padding:10px 4px;font-size:12.5px;font-weight:700;display:flex;flex-direction:column;align-items:center;gap:4px}
+.types button svg{width:30px;height:30px}
+.types button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.pal{display:flex;flex-wrap:wrap;gap:10px}
+.pal button{width:38px;height:38px;border-radius:50%;border:2px solid var(--line)}
+.pal button[aria-pressed=true]{outline:3px solid var(--acc);outline-offset:2px}
+.pal label{width:38px;height:38px;border-radius:50%;background:conic-gradient(red,yellow,lime,cyan,blue,magenta,red);position:relative;overflow:hidden}
+.pal label input{opacity:0;position:absolute;inset:0;width:100%;height:100%}
+.tog{display:flex;justify-content:space-between;align-items:center;min-height:52px;border-top:1px solid var(--line);margin-top:14px;font-weight:600}
+.tog input{width:24px;height:24px;accent-color:var(--acc)}
+.dbtn{display:flex;gap:10px;margin-top:18px}
+.dbtn .del{min-height:54px;padding:0 18px;border-radius:16px;background:var(--soft);color:var(--hi);font-weight:700}
+#toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:8px 8px 8px 16px;border-radius:16px;display:none;gap:12px;align-items:center;z-index:999;font-weight:600}
+#toast button{min-height:38px;padding:0 12px;border-radius:12px;background:var(--acc);color:#fff;font-weight:700}
+</style>
+<dialog id="dlg"><form class="dl" id="f">
+  <div class="prev" id="f-prev"></div>
+  <h2 id="f-title" style="text-align:center;font-size:22px;margin-bottom:6px">Nova peça</h2>
+  <div class="lbl">Nome</div><input type="text" id="f-nome" required placeholder="Ex.: calças de ganga azuis">
+  <div class="lbl">Tipo</div><div class="types" id="f-tipo"></div>
+  <div id="f-sub-w"><div class="lbl">Calçado</div><div class="chips" id="f-sub"></div></div>
+  <div class="lbl">Cor</div><div class="pal" id="f-pal"></div>
+  <div class="lbl">Estilo</div><div class="chips" id="f-est"></div>
+  <div class="lbl">Quão quente é</div><div class="chips" id="f-q"></div>
+  <label class="tog">Impermeável<input type="checkbox" id="f-imp"></label>
+  <div class="dbtn"><button type="button" class="del" id="f-del">Apagar</button><button class="pri" id="f-ok">Guardar</button></div>
+</form></dialog>
+<div id="toast"><span id="toast-t"></span><button id="undo">Anular</button></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+{
+const $=s=>document.getElementById(s);
+const esc=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const col=v=>/^#[0-9a-f]{6}$/i.test(v)?v:"#999999";
+const uid=()=>Math.random().toString(36).slice(2,10);
+
+/* ---------- Ilustrações das peças ---------- */
+const SHAPE={
+ top:'<path d="M22 8 10 14 4 27l9 4 3-5v30h32V26l3 5 9-4-6-13-12-6c-1 5-5 8-10 8s-9-3-10-8z"/>',
+ bottom:'<path d="M17 5h30l4 54H38L32 26l-6 33H13z"/>',
+ vestido:'<path d="M25 4h14l-1 11 13 44H13l13-44z"/>',
+ casaco:'<path d="M21 6 9 13 5 58h11V31h2v27h28V31h2v27h11l-4-45-12-7-11 12z"/><path d="M32 18v40" stroke="rgba(0,0,0,.25)" stroke-width="1.5" fill="none"/>',
+ calcado:'<path d="M5 38c0-9 3-17 8-17l9 7c6 4 14 6 22 6 9 0 15 3 15 10v4H5z"/><rect x="5" y="46" width="54" height="6" rx="3" fill="rgba(0,0,0,.28)"/>',
+ acess:'<path d="M13 24h38l4 32H9z"/><path d="M23 24c0-12 18-12 18 0" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="3"/>'};
+const art=(t,c)=>'<svg viewBox="0 0 64 64" fill="'+col(c)+'" stroke="rgba(0,0,0,.18)" stroke-width="1.2" stroke-linejoin="round">'+SHAPE[t]+'</svg>';
+
+/* ---------- Dados do roupeiro ---------- */
+const TIPOS={top:"Parte de cima",bottom:"Parte de baixo",vestido:"Vestido",casaco:"Casaco",calcado:"Calçado",acess:"Acessório"};
+const TCURTO={top:"Cima",bottom:"Baixo",vestido:"Vestido",casaco:"Casaco",calcado:"Calçado",acess:"Acessório"};
+const CALC={sapatilha:"Sapatilhas",bota:"Botas",raso:"Sapato raso",sandalia:"Sandálias",salto:"Salto alto"};
+const EST=["Desportivo","Casual","Arranjado","Formal"],QT=["","Fresca","Meia estação","Quente"];
+const PAL=[["#111111","Preto",1],["#f4f4f1","Branco",1],["#8e8e8a","Cinzento",1],["#d8c6a6","Bege",1],["#6b4a32","Castanho",1],["#1f2a44","Azul-marinho",1],["#4a6890","Ganga",1],
+ ["#a9c4e8","Azul claro",0],["#3d7a4f","Verde",0],["#6f7445","Verde-oliva",1],["#c8352e","Vermelho",0],["#6e1f2f","Bordô",0],["#e9a7b8","Rosa",0],["#e8c33a","Amarelo",0]];
+const SAMPLE=[
+ {nome:"T-shirt branca",tipo:"top",est:1,q:1,cor:"#f4f4f1",neu:true},{nome:"Camisa azul clara",tipo:"top",est:2,q:1,cor:"#a9c4e8"},
+ {nome:"Camisola de malha",tipo:"top",est:1,q:3,cor:"#8e8e8a",neu:true},{nome:"Calças de ganga",tipo:"bottom",est:1,q:2,cor:"#4a6890",neu:true},
+ {nome:"Calças de alfaiataria",tipo:"bottom",est:3,q:2,cor:"#111111",neu:true},{nome:"Leggings",tipo:"bottom",est:0,q:2,cor:"#1f2a44",neu:true},
+ {nome:"Vestido verde",tipo:"vestido",est:2,q:1,cor:"#3d7a4f"},{nome:"Gabardine",tipo:"casaco",est:2,q:2,cor:"#d8c6a6",neu:true,imp:true},
+ {nome:"Casaco de penas",tipo:"casaco",est:1,q:3,cor:"#1f2a44",neu:true,imp:true},{nome:"Sapatilhas brancas",tipo:"calcado",sub:"sapatilha",est:1,q:2,cor:"#f4f4f1",neu:true},
+ {nome:"Botas de couro",tipo:"calcado",sub:"bota",est:2,q:3,cor:"#6b4a32",neu:true,imp:true},{nome:"Sandálias",tipo:"calcado",sub:"sandalia",est:1,q:1,cor:"#d8c6a6",neu:true},
+ {nome:"Sapatos de salto",tipo:"calcado",sub:"salto",est:3,q:1,cor:"#111111",neu:true},{nome:"Mala vermelha",tipo:"acess",est:2,q:2,cor:"#c8352e"}];
+let items,isSample=false,lastDel=null,editing=null,filt="all";
+try{items=JSON.parse(localStorage.getItem("routewear")||"null")?.items}catch(e){}
+if(!Array.isArray(items)){isSample=true;items=SAMPLE.map(x=>({...x,id:uid()}))}
+function save(){isSample=false;try{localStorage.setItem("routewear",JSON.stringify({items}))}catch(e){}renderList()}
+
+const chipRow=(el,opts,val,cb)=>{el.innerHTML=opts.map(([v,l])=>'<button type="button" class="chip" data-v="'+v+'" aria-pressed="'+(String(v)===String(val))+'">'+l+'</button>').join("");
+  el.onclick=e=>{const b=e.target.closest("button");if(!b)return;el.querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));cb(b.dataset.v)}};
+
+function renderList(){
+  $("cnt").textContent=items.length+" peças";
+  chipRow($("wf"),[["all","Tudo"],...Object.entries(TCURTO)],filt,v=>{filt=v;renderList()});
+  $("sample").innerHTML=isSample?'<div class="note">Estas peças são exemplos para experimentares. Quando juntares a primeira peça tua, desaparecem.</div>':"";
+  const g=items.filter(i=>filt==="all"||i.tipo===filt);
+  $("list").innerHTML=g.length?g.map(i=>'<button class="wc" data-id="'+esc(i.id)+'"><div class="art">'+art(i.tipo,i.cor)+(i.imp?'<span class="imp" title="Impermeável"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2s7 8 7 13a7 7 0 0 1-14 0c0-5 7-13 7-13z"/></svg></span>':"")+'</div><b>'+esc(i.nome)+'</b><span>'+[i.sub?CALC[i.sub]:TIPOS[i.tipo],EST[i.est]].join(" · ")+'</span></button>').join("")
+    :'<div class="empty" style="grid-column:1/-1">Nada aqui ainda. Toca no + para juntar uma peça.</div>'}
+$("list").onclick=e=>{const b=e.target.closest(".wc");if(b)openForm(items.find(i=>i.id===b.dataset.id))};
+
+/* ---------- Folha de edição ---------- */
+let F={};
+const prev=()=>$("f-prev").innerHTML=art(F.tipo,F.cor);
+function openForm(it){editing=it||null;F=it?{...it}:{tipo:"top",sub:"sapatilha",est:1,q:2,cor:"#111111",neu:true,imp:false};
+  $("f-title").textContent=it?"Editar peça":"Nova peça";$("f-nome").value=it?it.nome:"";$("f-imp").checked=!!F.imp;$("f-del").hidden=!it;
+  $("f-tipo").innerHTML=Object.entries(TIPOS).map(([k,v])=>'<button type="button" data-v="'+k+'" aria-pressed="'+(k===F.tipo)+'">'+art(k,"#9aa0aa")+v+'</button>').join("");
+  chipRow($("f-sub"),Object.entries(CALC),F.sub||"sapatilha",v=>F.sub=v);
+  chipRow($("f-est"),EST.map((l,i)=>[i,l]),F.est,v=>F.est=+v);
+  chipRow($("f-q"),[[1,"Fresca"],[2,"Meia estação"],[3,"Quente"]],F.q,v=>F.q=+v);
+  const custom=!PAL.some(p=>p[0]===F.cor);
+  $("f-pal").innerHTML=PAL.map(p=>'<button type="button" title="'+p[1]+'" data-c="'+p[0]+'" data-n="'+p[2]+'" style="background:'+p[0]+'" aria-pressed="'+(p[0]===F.cor)+'"></button>').join("")+'<label title="Outra cor"><input type="color" id="f-cc" value="'+col(F.cor)+'"></label>';
+  $("f-sub-w").hidden=F.tipo!=="calcado";prev();$("dlg").showModal()}
+$("f-tipo").onclick=e=>{const b=e.target.closest("button");if(!b)return;F.tipo=b.dataset.v;$("f-tipo").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));$("f-sub-w").hidden=F.tipo!=="calcado";prev()};
+$("f-pal").onclick=e=>{const b=e.target.closest("button");if(!b)return;F.cor=b.dataset.c;F.neu=b.dataset.n==="1";$("f-pal").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",x===b));prev()};
+$("f-pal").oninput=e=>{if(e.target.id==="f-cc"){F.cor=e.target.value;F.neu=false;$("f-pal").querySelectorAll("button").forEach(x=>x.setAttribute("aria-pressed",false));prev()}};
+$("dlg").onclick=e=>{if(e.target===$("dlg"))$("dlg").close()};
+$("f").onsubmit=e=>{e.preventDefault();const nome=$("f-nome").value.trim();if(!nome){$("f-nome").focus();return}
+  const d={nome,tipo:F.tipo,est:F.est,q:F.q,cor:F.cor,neu:!!F.neu,imp:$("f-imp").checked,sub:F.tipo==="calcado"?F.sub:undefined};
+  if(isSample){items=[];editing=null}
+  if(editing)Object.assign(editing,d);else items.push({...d,id:uid()});
+  $("dlg").close();save()};
+$("f-del").onclick=()=>{const k=items.indexOf(editing);if(k<0)return;lastDel={it:editing,k};items.splice(k,1);$("dlg").close();save();toast("Peça apagada")};
+function toast(t){$("toast-t").textContent=t;$("toast").style.display="flex";clearTimeout(toast.t);toast.t=setTimeout(()=>$("toast").style.display="none",5000)}
+$("undo").onclick=()=>{if(lastDel){items.splice(lastDel.k,0,lastDel.it);lastDel=null;save()}$("toast").style.display="none"};
+$("add").onclick=()=>openForm();
+
+/* ---------- Separadores ---------- */
+function tab(n){const w=n==="ward";$("t-ward").setAttribute("aria-selected",w);$("t-route").setAttribute("aria-selected",!w);$("p-ward").hidden=!w;$("p-route").hidden=w;$("add").hidden=!w;window.scrollTo(0,0);if(!w&&map)setTimeout(()=>map.invalidateSize(),60)}
+$("t-route").onclick=()=>tab("route");$("t-ward").onclick=()=>tab("ward");
+renderList();$("add").hidden=true;
+
+/* ---------- Motivo ---------- */
+let mot="auto";
+chipRow($("mot"),[["auto","Automático"],["aula","Aulas / trabalho"],["passeio","Passeio"],["jantar","Jantar"],["festa","Sair à noite"],["entrevista","Formal"],["desporto","Desporto"]],"auto",v=>mot=v);
+
+/* ---------- Mapa ---------- */
+let map=null,O=null,D=null,mO=null,mD=null,layer=null;
+const dark=matchMedia("(prefers-color-scheme: dark)").matches;
+const pin=(c,sq)=>L.divIcon({className:"",iconSize:[26,26],iconAnchor:[13,13],html:'<div style="width:26px;height:26px;border-radius:'+(sq?'7px':'50%')+';background:'+c+';border:4px solid #fff;box-shadow:0 4px 12px rgba(0,0,0,.35)"></div>'});
+if(window.L){
+  map=L.map("map",{zoomControl:false,attributionControl:true}).setView([38.7223,-9.1393],14);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,className:"basemap",attribution:"© OpenStreetMap"}).addTo(map);
+  layer=L.layerGroup().addTo(map);
+  map.on("click",e=>setPt(!O?"o":"d",e.latlng.lat,e.latlng.lng));
+}else{$("map").innerHTML='<p class="hint" style="padding:90px 24px 0;text-align:center">O mapa não carregou. Abre esta app num navegador com internet (Chrome ou Safari).</p>'}
+function setPt(w,lat,lon,label,cat){const p={lat,lon,label:label||"Ponto no mapa",cat:cat||null};
+  if(w==="o"){O=p;$("q-o").value=p.label;if(map){mO&&map.removeLayer(mO);mO=L.marker([lat,lon],{icon:pin("#3557ff")}).addTo(map)}}
+  else{D=p;$("q-d").value=p.label;if(map){mD&&map.removeLayer(mD);mD=L.marker([lat,lon],{icon:pin("#0f1115",1)}).addTo(map)}}
+  $("go").disabled=!(O&&D);
+  if(map){if(O&&D)map.fitBounds([[O.lat,O.lon],[D.lat,D.lon]],{padding:[60,60]});else map.setView([lat,lon],16)}}
+$("gps").onclick=()=>{if(!navigator.geolocation)return showErr("Este navegador não dá acesso à localização.");
+  navigator.geolocation.getCurrentPosition(p=>setPt("o",p.coords.latitude,p.coords.longitude,"A minha localização"),
+    ()=>showErr("Não foi possível obter a localização. Pesquisa a partida ou toca no mapa."),{enableHighAccuracy:true,timeout:10000})};
+const showErr=t=>$("err").innerHTML=t?'<div class="err sec" style="margin:12px 16px 0">'+esc(t)+'</div>':"";
+
+async function getJSON(url,opt,ms=20000){const ac=new AbortController(),t=setTimeout(()=>ac.abort(),ms);
+  try{const r=await fetch(url,{...opt,signal:ac.signal});if(!r.ok)throw new Error("HTTP "+r.status);return await r.json()}finally{clearTimeout(t)}}
+function search(inp,box,w){let t;inp.addEventListener("input",()=>{clearTimeout(t);const q=inp.value.trim();if(q.length<3){box.hidden=true;return}
+  t=setTimeout(async()=>{try{
+    const r=await getJSON("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&accept-language=pt&countrycodes=pt&q="+encodeURIComponent(q),{},10000);
+    box.innerHTML=r.length?r.map((x,i)=>{const n=x.name||x.display_name.split(",")[0];return '<button data-i="'+i+'"><b>'+esc(n)+'</b><span>'+esc(x.display_name.split(",").slice(1,4).join(","))+'</span></button>'}).join(""):'<button disabled>Sem resultados</button>';
+    box.hidden=false;box.onclick=e=>{const b=e.target.closest("button[data-i]");if(!b)return;const x=r[+b.dataset.i];box.hidden=true;inp.blur();
+      setPt(w,+x.lat,+x.lon,x.name||x.display_name.split(",")[0],{c:x.category,t:x.type})}
+  }catch(e){box.innerHTML='<button disabled>A pesquisa não respondeu. Verifica a internet ou toca no mapa.</button>';box.hidden=false}},450)});
+  inp.addEventListener("blur",()=>setTimeout(()=>box.hidden=true,250))}
+search($("q-o"),$("r-o"),"o");search($("q-d"),$("r-d"),"d");
+
+/* ---------- Análise SIG ---------- */
+const hav=(a,b)=>{const R=6371000,r=Math.PI/180,x=Math.sin((b[0]-a[0])*r/2)**2+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin((b[1]-a[1])*r/2)**2;return 2*R*Math.asin(Math.sqrt(x))};
+function resample(line,n){const cum=[0];for(let i=1;i<line.length;i++)cum.push(cum[i-1]+hav(line[i-1],line[i]));
+  const tot=cum[cum.length-1],out=[];let j=1;
+  for(let k=0;k<n;k++){const d=tot*k/(n-1);while(j<line.length-1&&cum[j]<d)j++;const s=(cum[j]-cum[j-1])||1,f=Math.max(0,Math.min(1,(d-cum[j-1])/s));
+    out.push([line[j-1][0]+(line[j][0]-line[j-1][0])*f,line[j-1][1]+(line[j][1]-line[j-1][1])*f])}
+  return out}
+const OVER=["https://overpass-api.de/api/interpreter","https://overpass.kumi.systems/api/interpreter"];
+async function overpass(q){for(const u of OVER){try{return await getJSON(u,{method:"POST",body:"data="+encodeURIComponent(q),headers:{"Content-Type":"application/x-www-form-urlencoded"}},25000)}catch(e){}}return null}
+const step=(n,t)=>{$("bar").style.width=(n*25)+"%";$("st").textContent=t};
+
+async function analyse(){
+  $("go").disabled=true;$("out").innerHTML="";showErr("");$("prog").classList.add("on");layer&&layer.clearLayers();
+  const fail=[];let line,dist,up=0,maxG=0,steep=0,profile=null;
+  step(1,"A calcular o percurso a pé…");
+  try{const r=await getJSON("https://routing.openstreetmap.de/routed-foot/route/v1/driving/"+O.lon+","+O.lat+";"+D.lon+","+D.lat+"?overview=full&geometries=geojson");
+    line=r.routes[0].geometry.coordinates.map(c=>[c[1],c[0]]);dist=r.routes[0].distance}
+  catch(e){fail.push("percurso");line=[[O.lat,O.lon],[D.lat,D.lon]];dist=hav(line[0],line[1])*1.3}
+  const n=Math.max(10,Math.min(100,Math.round(dist/25))),pts=resample(line,n);
+  step(2,"A ler a elevação ao longo do percurso…");
+  try{const el=await getJSON("https://api.open-meteo.com/v1/elevation?latitude="+pts.map(p=>p[0].toFixed(5)).join(",")+"&longitude="+pts.map(p=>p[1].toFixed(5)).join(","));
+    const z=el.elevation;profile=z;
+    for(let i=1;i<pts.length;i++){const d=hav(pts[i-1],pts[i])||1,dz=z[i]-z[i-1],g=Math.abs(dz)/d*100;if(dz>0)up+=dz;maxG=Math.max(maxG,g);if(g>=10)steep+=d;
+      layer&&L.polyline([pts[i-1],pts[i]],{color:g>=10?"#e0482f":g>=5?"#e6a417":"#1f9d63",weight:7,lineCap:"round"}).addTo(layer)}}
+  catch(e){fail.push("elevação");layer&&L.polyline(line,{color:"#3557ff",weight:6}).addTo(layer)}
+  if(map)map.fitBounds(L.latLngBounds(line),{padding:[50,50]});
+  const decl=!profile?"plano":maxG>=10&&steep>40?"ingreme":(maxG>=5||up>25)?"moderado":"plano";
+
+  step(3,"A ver o chão e a zona de destino no OpenStreetMap…");
+  const sp=resample(line,Math.min(45,n)).map(p=>p[0].toFixed(5)+","+p[1].toFixed(5)).join(","),a=D.lat+","+D.lon;
+  const [ways,poi]=await Promise.all([overpass("[out:json][timeout:25];way(around:12,"+sp+")[highway];out tags;"),
+    overpass("[out:json][timeout:25];(nwr(around:350,"+a+")[amenity];nwr(around:350,"+a+")[shop];nwr(around:350,"+a+")[office];nwr(around:350,"+a+")[leisure=park];nwr(around:600,"+a+")[natural=beach];);out tags 600;")]);
+  const sf={pedra:0,terra:0,areia:0,ped:0,tot:0};let steps=0;
+  if(ways)for(const w of ways.elements){const t=w.tags||{},s=t.surface||"";sf.tot++;if(t.highway==="steps")steps++;
+    if(/sett|paving_stones|cobblestone|unhewn/.test(s))sf.pedra++;else if(/dirt|ground|gravel|unpaved|compacted|earth|mud|rock/.test(s))sf.terra++;
+    else if(/sand|grass/.test(s))sf.areia++;else if(!s&&/footway|pedestrian|path|steps|living_street/.test(t.highway))sf.ped++}
+  else fail.push("tipo de chão");
+  const sh=k=>sf.tot?sf[k]/sf.tot:0;let piso="alcatrao",pisoTxt="Alcatrão ou passeio liso";
+  if(sh("terra")>.3){piso="terra";pisoTxt="Terra ou gravilha"}else if(sh("areia")>.2){piso="areia";pisoTxt="Areia ou relva"}
+  else if(sh("pedra")>.25){piso="calcada";pisoTxt="Calçada"}else if(sh("pedra")+sh("ped")*.5>.3){piso="calcada";pisoTxt="Provavelmente calçada"}
+  const cnt={night:0,food:0,office:0,fashion:0,culture:0,nature:0};let beach=false;
+  if(poi)for(const p of poi.elements){const t=p.tags||{},m=t.amenity||"";
+    if(/^(bar|pub|nightclub)$/.test(m))cnt.night++;else if(/^(restaurant|cafe)$/.test(m))cnt.food++;else if(/theatre|arts_centre|bank|courthouse|townhall/.test(m))cnt.culture++;
+    if(t.office)cnt.office++;if(/clothes|boutique|jewelry|shoes/.test(t.shop||""))cnt.fashion++;if(t.leisure==="park")cnt.nature++;if(t.natural==="beach")beach=true}
+  else fail.push("zona");
+  let zona="descontraida",zonaTxt="Bairro descontraído";
+  if(beach||(cnt.nature>=3&&cnt.food+cnt.fashion<15)){zona="natureza";zonaTxt="Praia, parque ou natureza"}
+  else if(cnt.office+cnt.culture>=25){zona="classica";zonaTxt="Escritórios, ambiente mais formal"}
+  else if(cnt.fashion>=10||cnt.night>=12||cnt.food>=30){zona="urbana";zonaTxt="Urbana e movimentada"}
+
+  step(4,"A consultar o tempo no destino…");
+  let temp=16,real=16,pp=0,chuva=false,vento=false,hora=(new Date().getHours()>=7&&new Date().getHours()<18)?"dia":"noite";
+  try{const w=await getJSON("https://api.open-meteo.com/v1/forecast?latitude="+D.lat+"&longitude="+D.lon+"&current=temperature_2m,apparent_temperature,precipitation,wind_speed_10m,is_day&hourly=precipitation_probability&forecast_hours=4&timezone=auto");
+    const c=w.current;temp=c.apparent_temperature;real=c.temperature_2m;pp=Math.max(0,...(w.hourly?.precipitation_probability||[]).slice(0,3).filter(x=>x!=null));
+    chuva=c.precipitation>0||pp>=50;vento=c.wind_speed_10m>=30;hora=c.is_day?"dia":"noite"}
+  catch(e){fail.push("tempo")}
+
+  let dest=mot,auto=false;
+  if(dest==="auto"){auto=true;const t=(D.cat?.t||"")+" "+(D.cat?.c||"");
+    dest=/university|college|school|office|company|government/.test(t)?"aula":/restaurant|cafe|fast_food/.test(t)?"jantar":/\b(bar|pub|nightclub)\b/.test(t)?"festa":/sports|stadium|fitness|pitch|track/.test(t)?"desporto":(hora==="noite"&&zona==="urbana")?"festa":"passeio"}
+  $("prog").classList.remove("on");
+  if(fail.length===5||fail.length>=4&&fail.includes("tempo")){showErr("Não consegui ligar-me aos serviços de dados. Abre a app num navegador com internet (Chrome ou Safari), e não na pré-visualização de ficheiros.");$("go").disabled=false;return}
+  if(fail.length)showErr("Alguns dados não responderam ("+fail.join(", ")+"). Usei valores por defeito nessas partes.");
+  const c={temp,real,pp,hora,piso,pisoTxt,decl,zona,zonaTxt,dest,auto,chuva,vento,steps,dist,up,maxG,profile};
+  $("out").innerHTML=ficha(c)+recommend(c);$("go").disabled=false;
+  setTimeout(()=>$("out").scrollIntoView({behavior:"smooth",block:"start"}),100)}
+$("go").onclick=analyse;
+
+/* ---------- Ficha do percurso ---------- */
+const DN={aula:"Aulas / trabalho",passeio:"Passeio",jantar:"Jantar",festa:"Sair à noite",entrevista:"Formal",desporto:"Desporto"};
+const IC={decl:'<path d="M3 19h18L3 7z"/>',chao:'<path d="M3 17h18M5 13h4M11 13h4M17 13h2M7 9h4M13 9h4"/>',sol:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5"/>',lua:'<path d="M20 14A8 8 0 1 1 10 4a6 6 0 0 0 10 10z"/>',zona:'<path d="M4 20V9l5-4 5 4v11M14 20v-7h6v7M4 20h16"/>',mot:'<path d="M12 21s-7-6-7-11a7 7 0 0 1 14 0c0 5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/>'};
+const ic=k=>'<span class="ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">'+IC[k]+'</svg></span>';
+function ficha(c){
+  const min=Math.round(c.dist/1000/4.5*60+c.up/10);
+  let prof="";
+  if(c.profile){const z=c.profile,lo=Math.min(...z),hi=Math.max(...z),rg=Math.max(hi-lo,15),N=z.length-1;
+    const P=z.map((v,i)=>(i/N*300).toFixed(1)+","+(82-(v-lo)/rg*70).toFixed(1));
+    prof='<div class="prof"><svg viewBox="0 0 300 90" preserveAspectRatio="none" aria-label="Perfil de elevação"><defs><linearGradient id="pg" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#3557ff" stop-opacity=".35"/><stop offset="1" stop-color="#3557ff" stop-opacity="0"/></linearGradient></defs><path d="M0,90 L'+P.join(" L")+' L300,90Z" fill="url(#pg)"/><polyline points="'+P.join(" ")+'" fill="none" stroke="#3557ff" stroke-width="2.5" vector-effect="non-scaling-stroke"/></svg><div class="hint"><span>Partida, '+Math.round(z[0])+' m</span><span>Destino, '+Math.round(z[N])+' m</span></div></div>'}
+  const rows=[["chao","Chão",c.pisoTxt+(c.steps?", com escadas":"")],[c.hora==="dia"?"sol":"lua","Tempo no destino",Math.round(c.real)+" graus, sensação de "+Math.round(c.temp)+". "+(c.chuva?"Provável chuva ("+c.pp+"%)":"Sem chuva prevista")+(c.vento?", vento forte":"")+". "+(c.hora==="dia"?"De dia":"De noite")],
+    ["zona","Zona de destino",c.zonaTxt],["mot","Motivo",DN[c.dest]+(c.auto?" (deduzido do destino)":"")]];
+  return '<div class="sec"><h2>O teu percurso</h2><div class="ficha"><div class="kpis">'+
+    '<div class="kpi"><b>'+(c.dist/1000).toFixed(1).replace(".",",")+' km</b><span>a pé</span></div>'+
+    '<div class="kpi"><b>'+min+' min</b><span>estimado</span></div>'+
+    '<div class="kpi"><b>'+Math.round(c.up)+' m</b><span>a subir</span></div></div>'+prof+
+    '<div class="rows">'+(c.profile?'<div class="r">'+ic("decl")+'<div><b>Declive</b><span>'+{plano:"Praticamente plano",moderado:"Algumas subidas",ingreme:"Troços muito íngremes"}[c.decl]+', o mais inclinado tem '+Math.round(c.maxG)+'%</span></div></div>':"")+
+    rows.map(r=>'<div class="r">'+ic(r[0])+'<div><b>'+r[1]+'</b><span>'+esc(r[2])+'</span></div></div>').join("")+'</div></div></div>'}
+
+/* ---------- Motor de recomendação ---------- */
+function recommend(c){
+  c.eff=c.temp-(c.vento?2:0);c.q=c.eff<12?3:c.eff<20?2:1;
+  let f={aula:1.5,passeio:1,jantar:2,festa:2,entrevista:3,desporto:0}[c.dest];
+  if(c.zona==="classica")f+=.5;if(c.zona==="natureza"||c.zona==="descontraida")f-=.5;
+  c.f=Math.max(0,Math.min(3,f));const needCoat=c.eff<18||c.chuva||c.vento||(c.hora==="noite"&&c.eff<21);
+  const by=t=>items.filter(i=>i.tipo===t),T=by("top"),B=by("bottom"),V=by("vestido"),S=by("calcado"),C=by("casaco"),A=by("acess"),tips=[];
+  if(c.chuva)tips.push("Leva guarda-chuva.");
+  if(c.decl==="ingreme"&&c.f>=2)tips.push("Há subidas fortes: vai de calçado confortável e leva o mais arranjado na mala, se precisares.");
+  if(c.hora==="noite")tips.push("É de noite: uma peça clara ajuda a seres vista ao atravessar a rua.");
+  if((!T.length||!B.length)&&!V.length)return '<div class="sec"><div class="tips">Junta ao roupeiro pelo menos uma parte de cima e uma de baixo (ou um vestido) para receberes sugestões.</div></div>';
+  const fit=(i,w)=>-Math.abs(i.est-c.f)*2-Math.abs(i.q-c.q)*w;
+  const shoe=(s,why)=>{let p=0;const t=s.sub;
+    if(t==="salto"){if(c.piso==="calcada"){p-=6;why.push("Sem salto alto: o percurso tem calçada, onde o tacão prende e escorrega.")}
+      if(c.piso==="terra"||c.piso==="areia")p-=8;if(c.decl==="ingreme")p-=6;if(c.decl==="moderado")p-=2;if(c.chuva)p-=2;if(c.steps)p-=2}
+    if(t==="sandalia"){if(c.chuva)p-=6;if(c.eff<15)p-=4;if(c.piso==="terra")p-=2;if(c.decl==="ingreme")p-=1;if(c.piso==="areia")p+=2}
+    if(t==="sapatilha"){if(c.piso!=="alcatrao")p+=2;if(c.decl!=="plano")p+=2;if(c.chuva&&!s.imp)p-=1;
+      if(c.piso==="calcada"||c.decl!=="plano")why.push(esc(s.nome)+": sola aderente, boa para "+(c.piso==="calcada"?"a calçada":"as subidas")+".")}
+    if(t==="bota"){if(c.chuva)p+=2;if(c.eff<12)p+=2;if(c.piso==="terra")p+=2;if(c.eff>24)p-=4;if(c.piso==="calcada")p+=1}
+    if(t==="raso"){if(c.piso==="calcada")p-=1;if(c.chuva)p-=1}
+    if(c.chuva&&s.imp){p+=3;why.push(esc(s.nome)+" é impermeável, vem a calhar com a chuva prevista.")}
+    return p};
+  const bases=[];T.forEach(t=>B.forEach(b=>bases.push([t,b])));V.forEach(v=>bases.push([v]));
+  const combos=[];
+  for(const base of bases)for(const s of (S.length?S:[null]))for(const k of (needCoat&&C.length?C:[null])){
+    const why=[];let sc=0;base.forEach(p=>sc+=fit(p,p.tipo==="bottom"?1:1.5));
+    if(s)sc+=shoe(s,why)-Math.abs(s.est-c.f)*1.5;
+    if(k){sc+=-Math.abs(k.est-c.f)-Math.abs(k.q-c.q)*1.5;if(c.chuva&&k.imp){sc+=4;why.push(esc(k.nome)+" protege da chuva.")}if(c.chuva&&!k.imp)sc-=2}
+    const pcs=[...base,s,k].filter(Boolean),cols=new Set(pcs.filter(p=>!p.neu).map(p=>p.cor.toLowerCase()));
+    if(cols.size>2)sc-=3;else if(cols.size===2)sc-=1;else why.push(cols.size?"Uma cor viva com neutros: equilibrado.":"Tons neutros: combina sem esforço.");
+    combos.push({pcs,sc,why})}
+  combos.sort((a,b)=>b.sc-a.sc);
+  const pick=[];for(const x of combos){if(pick.length===3)break;if(pick.every(p=>x.pcs.filter(i=>!p.pcs.includes(i)).length>=2))pick.push(x)}
+  for(const x of combos){if(pick.length>=3)break;if(!pick.includes(x))pick.push(x)}
+  if(!S.length)tips.push("Ainda não tens calçado no roupeiro.");
+  if(needCoat&&!C.length)tips.push("Hoje convinha um casaco, mas não tens nenhum no roupeiro.");
+  if(c.chuva&&!S.some(s=>s.imp||s.sub==="bota"))tips.push("Não tens calçado impermeável no roupeiro.");
+  const acc=A.filter(a=>Math.abs(a.est-c.f)<=1).slice(0,2);if(acc.length)tips.push("Para completar: "+acc.map(a=>esc(a.nome)).join(" e ")+".");
+  const best=pick[0].sc;
+  return '<div class="sec"><h2>O que vestir</h2>'+pick.map((x,n)=>'<article class="look"><div class="hd"><h3>'+["A melhor escolha","Alternativa","Outra ideia"][n]+'</h3><span class="tag">'+(n===0?"Recomendado":x.sc>=best-3?"Também boa":"Menos ideal")+'</span></div><div class="flat">'+
+    x.pcs.map(p=>'<div class="pc"><div class="art">'+art(p.tipo,p.cor)+'</div><p>'+esc(p.nome)+'</p></div>').join("")+'</div>'+
+    (x.why.length?'<ul class="why">'+[...new Set(x.why)].slice(0,3).map(w=>'<li>'+w+'</li>').join("")+'</ul>':"")+'</article>').join("")+
+    (tips.length?'<div class="tips">'+tips.map(t=>'<div>'+t+'</div>').join("")+'</div>':"")+'</div>'}
+}
+</script>
+</body>
+</html>
